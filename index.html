@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Meeting You — Paint Game</title>
+<style>
+  :root {
+    --toolbar-bg: #222;
+    --panel-bg: #2b2b2b;
+    --accent: #ffd166;
+    --ui-gap: 8px;
+  }
+  html,body{height:100%;margin:0;font-family:Segoe UI,system-ui,Arial;background:#111;color:#eee}
+  .wrap{display:flex;flex-direction:column;align-items:center;gap:12px;padding:14px}
+  .toolbar{background:var(--toolbar-bg);padding:10px;border-radius:10px;display:flex;gap:var(--ui-gap);align-items:center;flex-wrap:wrap}
+  button, input[type=color], input[type=range], label{background:transparent;color:inherit;border:1px solid #444;padding:6px 8px;border-radius:6px}
+  button.active{border-color:var(--accent);box-shadow:0 0 8px rgba(255,209,102,0.08)}
+  .canvas-wrap{background:var(--panel-bg);padding:10px;border-radius:10px}
+  canvas{background:#fff;display:block;border:2px solid #333;border-radius:6px}
+  .info{font-size:12px;color:#bbb;margin-top:6px}
+  .tiny{font-size:11px;color:#bbb}
+  .group{display:flex;gap:6px;align-items:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="toolbar" role="toolbar" aria-label="painting controls">
+    <div class="group">
+      <button id="tool-brush" title="Brush">Brush</button>
+      <button id="tool-pencil" title="Pencil">Pencil</button>
+      <button id="tool-fill" title="Fill (paint bucket)">Fill</button>
+      <button id="tool-eraser" title="Eraser">Eraser</button>
+    </div>
+
+    <div class="group">
+      <label for="size">Size</label>
+      <input id="size" type="range" min="1" max="80" value="12" />
+      <span id="size-label" class="tiny">12</span>
+    </div>
+
+    <div class="group">
+      <label for="color">Color</label>
+      <input id="color" type="color" value="#000000" />
+    </div>
+
+    <div class="group">
+      <button id="clear">Clear</button>
+      <button id="save">Save PNG</button>
+    </div>
+
+    <div class="group tiny" style="margin-left:8px">
+      <span id="timer">Next transform in: --</span>
+    </div>
+  </div>
+
+  <div class="canvas-wrap">
+    <canvas id="board" width="640" height="480"></canvas>
+  </div>
+
+  <div class="info">Tip: Use Brush for soft strokes, Pencil for hairline, Fill for bucket-fill. Every minute ~10% of pixels will fade into random colors.</div>
+</div>
+
+<script>
+/* Painting app with per-minute random 10% color transform + fade animation.
+   Performance note: keep canvas around 640x480 for responsive performance.
+*/
+
+const canvas = document.getElementById('board');
+const ctx = canvas.getContext('2d', { willReadFrequently: true });
+const colorInput = document.getElementById('color');
+const sizeInput = document.getElementById('size');
+const sizeLabel = document.getElementById('size-label');
+const timerLabel = document.getElementById('timer');
+
+const tools = {
+  brush: document.getElementById('tool-brush'),
+  pencil: document.getElementById('tool-pencil'),
+  fill: document.getElementById('tool-fill'),
+  eraser: document.getElementById('tool-eraser'),
+};
+const clearBtn = document.getElementById('clear');
+const saveBtn = document.getElementById('save');
+
+let state = {
+  tool: 'brush',
+  color: colorInput.value,
+  size: Number(sizeInput.value),
+  drawing: false,
+  lastX: 0,
+  lastY: 0,
+};
+
+function setActiveTool(name){
+  state.tool = name;
+  Object.keys(tools).forEach(k => tools[k].classList.toggle('active', k===name));
+}
+setActiveTool('brush');
+tools.brush.onclick = () => setActiveTool('brush');
+tools.pencil.onclick = () => setActiveTool('pencil');
+tools.fill.onclick = () => setActiveTool('fill');
+tools.eraser.onclick = () => setActiveTool('eraser');
+
+sizeInput.oninput = () => {
+  state.size = Number(sizeInput.value);
+  sizeLabel.textContent = sizeInput.value;
+};
+colorInput.oninput = () => state.color = colorInput.value;
+
+clearBtn.onclick = () => {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // fill white background
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+};
+saveBtn.onclick = () => {
+  const data = canvas.toDataURL('image/png');
+  const a = document.createElement('a');
+  a.href = data;
+  a.download = 'meeting-you-paint.png';
+  a.click();
+};
+
+// initialize white background
+ctx.fillStyle = '#ffffff';
+ctx.fillRect(0,0,canvas.width,canvas.height);
+
+// drawing helpers
+function posFromEvent(e){
+  const rect = canvas.getBoundingClientRect();
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  return {
+    x: Math.round((clientX - rect.left) * (canvas.width / rect.width)),
+    y: Math.round((clientY - rect.top) * (canvas.height / rect.height))
+  };
+}
+
+function startDraw(e){
+  e.preventDefault();
+  state.drawing = true;
+  const p = posFromEvent(e);
+  state.lastX = p.x;
+  state.lastY = p.y;
+  if(state.tool === 'fill'){
+    floodFill(p.x, p.y, hexToRgba(state.color));
+    state.drawing = false;
+  } else {
+    drawLine(p.x, p.y, p.x, p.y);
+  }
+}
+function endDraw(e){
+  state.drawing = false;
+}
+function drawMove(e){
+  if(!state.drawing) return;
+  const p = posFromEvent(e);
+  drawLine(state.lastX, state.lastY, p.x, p.y);
+  state.lastX = p.x;
+  state.lastY = p.y;
+}
+
+function drawLine(x1,y1,x2,y2){
+  if(state.tool === 'eraser'){
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,1)';
+    ctx.lineWidth = state.size;
+    ctx.beginPath();
+    ctx.moveTo(x1,y1);
+    ctx.lineTo(x2,y2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.lineWidth = state.tool === 'pencil' ? Math.max(1, Math.floor(state.size/3)) : state.size;
+  ctx.lineCap = state.tool === 'pencil' ? 'butt' : 'round';
+  ctx.strokeStyle = state.color;
+  ctx.beginPath();
+  ctx.moveTo(x1,y1);
+  ctx.lineTo(x2,y2);
+  ctx.stroke();
+  ctx.restore();
+}
+
+// mouse + touch events
+canvas.addEventListener('mousedown', startDraw);
+canvas.addEventListener('mousemove', drawMove);
+window.addEventListener('mouseup', endDraw);
+canvas.addEventListener('touchstart', startDraw, {passive:false});
+canvas.addEventListener('touchmove', drawMove, {passive:false});
+window.addEventListener('touchend', endDraw);
+
+// Simple flood fill (scanline) on imageData
+function floodFill(startX, startY, fillColorRGBA){
+  const w = canvas.width, h = canvas.height;
+  let img = ctx.getImageData(0,0,w,h);
+  const data = img.data;
+  const targetPos = (startY * w + startX) * 4;
+  const startR = data[targetPos], startG = data[targetPos+1], startB = data[targetPos+2], startA = data[targetPos+3];
+  // if clicked on same color, skip
+  if(startR === fillColorRGBA.r && startG === fillColorRGBA.g && startB === fillColorRGBA.b && startA === Math.round(fillColorRGBA.a*255)) {
+    return;
+  }
+  const stack = [[startX,startY]];
+  while(stack.length){
+    const [x,y] = stack.pop();
+    let nx = x;
+    // move left while same color
+    while(nx >= 0 && matchColor(nx,y,startR,startG,startB,startA,data,w)) nx--;
+    nx++;
+    let spanAbove=false, spanBelow=false;
+    while(nx < w && matchColor(nx,y,startR,startG,startB,startA,data,w)){
+      setPixelColor(nx,y,fillColorRGBA,data,w);
+      if(!spanAbove && y>0 && matchColor(nx,y-1,startR,startG,startB,startA,data,w)){
+        stack.push([nx,y-1]); spanAbove = true;
+      } else if(spanAbove && y>0 && !matchColor(nx,y-1,startR,startG,startB,startA,data,w)) {
+        spanAbove = false;
+      }
+      if(!spanBelow && y < h-1 && matchColor(nx,y+1,startR,startG,startB,startA,data,w)){
+        stack.push([nx,y+1]); spanBelow = true;
+      } else if(spanBelow && y < h-1 && !matchColor(nx,y+1,startR,startG,startB,startA,data,w)){
+        spanBelow = false;
+      }
+      nx++;
+    }
+  }
+  ctx.putImageData(img,0,0);
+}
+function matchColor(x,y,r,g,b,a,data,w){
+  const i = (y*w + x)*4;
+  return data[i] === r && data[i+1] === g && data[i+2] === b && data[i+3] === a;
+}
+function setPixelColor(x,y,rgba,data,w){
+  const i = (y*w + x)*4;
+  data[i] = rgba.r; data[i+1] = rgba.g; data[i+2] = rgba.b; data[i+3] = Math.round(rgba.a*255);
+}
+function hexToRgba(hex){
+  const h = hex.replace('#','');
+  return {
+    r: parseInt(h.substr(0,2),16),
+    g: parseInt(h.substr(2,2),16),
+    b: parseInt(h.substr(4,2),16),
+    a: 1
+  };
+}
+
+/* ---- The 'twist': every minute pick ~10% of pixels, fade them into a random solid color ----
+   Implementation:
+     - On interval, sample N = floor(w*h*0.10) pixel indices uniformly at random (without duplicates)
+     - For sampled pixels, pick a single random color per pixel (or reuse one color for small groups) — here each pixel gets a random color for variety
+     - Animate fade from original color to target color over fadeDuration using requestAnimationFrame and updating only the sampled pixels.
+*/
+const TRANSFORM_INTERVAL_MS = 60_000; // 1 minute
+const TRANSFORM_PERCENT = 0.10;
+const FADE_DURATION = 1000; // ms
+
+let nextTransformAt = Date.now() + TRANSFORM_INTERVAL_MS;
+function updateTimerLabel(){
+  const ms = Math.max(0, nextTransformAt - Date.now());
+  const s = Math.ceil(ms/1000);
+  timerLabel.textContent = `Next transform in: ${s}s`;
+}
+setInterval(updateTimerLabel, 1000);
+updateTimerLabel();
+
+function doRandomTransform(){
+  const w = canvas.width, h = canvas.height;
+  const total = w*h;
+  const sampleCount = Math.max(1, Math.floor(total * TRANSFORM_PERCENT));
+  const img = ctx.getImageData(0,0,w,h);
+  const data = img.data;
+
+  // sample unique random indices using reservoir-esque picking but simpler: use a Set until full
+  const chosen = new Set();
+  while(chosen.size < sampleCount){
+    chosen.add(Math.floor(Math.random() * total));
+  }
+  // prepare list of pixel objects with start and end colors
+  const pixList = [];
+  chosen.forEach(idx => {
+    const p = idx * 4;
+    const sr = data[p], sg = data[p+1], sb = data[p+2], sa = data[p+3];
+    // target random color (opaque)
+    const tr = Math.floor(Math.random()*256);
+    const tg = Math.floor(Math.random()*256);
+    const tb = Math.floor(Math.random()*256);
+    pixList.push({p, sr, sg, sb, sa, tr, tg, tb});
+  });
+
+  const startTime = performance.now();
+  function step(now){
+    const t = Math.min(1, (now - startTime) / FADE_DURATION);
+    // linear interpolation
+    for(let i=0;i<pixList.length;i++){
+      const px = pixList[i];
+      const r = Math.round(px.sr + (px.tr - px.sr) * t);
+      const g = Math.round(px.sg + (px.tg - px.sg) * t);
+      const b = Math.round(px.sb + (px.tb - px.sb) * t);
+      data[px.p] = r; data[px.p+1] = g; data[px.p+2] = b; data[px.p+3] = 255;
+    }
+    ctx.putImageData(img,0,0);
+    if(t < 1) requestAnimationFrame(step);
+  }
+  requestAnimationFrame(step);
+}
+
+setInterval(()=>{
+  doRandomTransform();
+  nextTransformAt = Date.now() + TRANSFORM_INTERVAL_MS;
+  updateTimerLabel();
+}, TRANSFORM_INTERVAL_MS);
+
+// Run first transform after one interval (so player can draw)
+</script>
+</body>
+</html>
